@@ -1,0 +1,97 @@
+name: Build ChessOnline3DS CIA
+on: [push]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkitarm:latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: 3DSGuy/Project_CTR
+          path: Project_CTR
+      - uses: actions/checkout@v4
+        with:
+          repository: carstene1ns/3ds-bannertool
+          path: 3ds-bannertool
+      - name: Build bannertool and makerom
+        run: |
+          mkdir -p /opt/devkitpro/tools/bin
+          cmake -S 3ds-bannertool -B 3ds-bannertool/build -DCMAKE_INSTALL_PREFIX=/opt/devkitpro/tools
+          cmake --build 3ds-bannertool/build
+          cmake --install 3ds-bannertool/build
+          make -C Project_CTR/makerom deps
+          make -C Project_CTR/makerom
+          cp Project_CTR/makerom/bin/makerom /opt/devkitpro/tools/bin/makerom
+          rm -rf 3ds-bannertool Project_CTR
+          chmod +x /opt/devkitpro/tools/bin/bannertool /opt/devkitpro/tools/bin/makerom
+      - name: Generate Chess icon, banner, stereo audio and compile CIA
+        env:
+          DEVKITPRO: /opt/devkitpro
+          DEVKITARM: /opt/devkitpro/devkitARM
+          CTRULIB: /opt/devkitpro/libctru
+        run: |
+          export PATH="$DEVKITPRO/tools/bin:$DEVKITARM/bin:$PATH"
+          mkdir -p build
+          python3 -c '
+          import struct, zlib, wave, math
+          def save_png(p, w, h, px):
+              raw = b"".join(b"\x00" + b"".join(bytes(px[y*w+x]) for x in range(w)) for y in range(h))
+              chk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t+d)&0xffffffff)
+              open(p,"wb").write(b"\x89PNG\r\n\x1a\n" + chk(b"IHDR", struct.pack(">IIBBBBB",w,h,8,2,0,0,0)) + chk(b"IDAT", zlib.compress(raw)) + chk(b"IEND", b""))
+          def rect(px, W, H, rx, ry, rw, rh, c):
+              for y in range(max(0,ry), min(H,ry+rh)):
+                  for x in range(max(0,rx), min(W,rx+rw)): px[y*W+x] = c
+          def chess_icon(px, W, H, ox, oy, s):
+              out, wht, shd, gld = (15,18,28), (245,245,250), (195,205,220), (245,205,55)
+              rect(px,W,H,ox+9*s,oy+4*s,6*s,6*s,out); rect(px,W,H,ox+10*s,oy+5*s,4*s,4*s,wht)
+              rect(px,W,H,ox+8*s,oy+10*s,8*s,2*s,gld)
+              rect(px,W,H,ox+9*s,oy+12*s,6*s,5*s,out); rect(px,W,H,ox+10*s,oy+12*s,4*s,5*s,wht)
+              rect(px,W,H,ox+6*s,oy+17*s,12*s,4*s,out); rect(px,W,H,ox+7*s,oy+18*s,10*s,2*s,shd)
+          ic48 = [(115,145,95)]*(48*48); chess_icon(ic48,48,48,0,0,2); save_png("build/icon.png",48,48,ic48)
+          ic24 = [(115,145,95)]*(24*24); chess_icon(ic24,24,24,0,0,1); save_png("build/icon_small.png",24,24,ic24)
+          bn = [(34,38,52)]*(256*128); chess_icon(bn,256,128,92,28,3); save_png("build/banner.png",256,128,bn)
+          sr = 32000; smp = bytearray()
+          for idx, f in enumerate((523.25, 659.25, 783.99, 1046.50)):
+              d = int(sr * (0.12 if idx < 3 else 0.35))
+              for i in range(d):
+                  env = math.sin(math.pi * min(1.0, i / (sr * 0.01))) * max(0.0, 1.0 - (i / d) * 0.7)
+                  v = int(18000 * env * math.sin(2*math.pi*f*i/sr))
+                  val = max(-32767, min(32767, v))
+                  smp += struct.pack("<hh", val, val)
+          w = wave.open("build/audio.wav","w"); w.setnchannels(2); w.setsampwidth(2); w.setframerate(sr); w.writeframes(smp); w.close()
+          '
+          make cia
+      - name: Generate FBI QR Code
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          python3 -c '
+          import os, urllib.request, urllib.parse
+          url = "https://" + ".".join(["github", "com"]) + "/" + os.environ["REPO"] + "/releases/download/latest/ChessOnline3DS.cia"
+          qr_api = "https://" + ".".join(["api", "qrserver", "com"]) + "/v1/create-qr-code/?size=250x250&data=" + urllib.parse.quote(url)
+          urllib.request.urlretrieve(qr_api, "qr.png")
+          '
+      - name: Upload CIA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ChessOnline3DS-CIA
+          path: |
+            ChessOnline3DS.cia
+            qr.png
+      - name: Publish to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: ChessOnline3DS (Latest Build)
+          body: |
+            ### Direct Install via FBI (Scan QR Code)
+            ![FBI QR Code](../../releases/download/latest/qr.png)
+          files: |
+            ChessOnline3DS.cia
+            qr.png
